@@ -235,8 +235,12 @@ async function createRealPlayer(browser: Browser, room: PokerE2eRoom, name: stri
   await context.route('**/poker/poker-ws-client.js', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/javascript', body: pokerWsClientShim() });
   });
-  await context.route('**/*supabase-js*', async (route) => {
+  // Keep the injected session in control even when the real CDN is reachable.
+  await context.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@*/**', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.supabase = window.supabase || {};' });
+  });
+  await context.route('https://fonts.googleapis.com/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/css', body: '' });
   });
   await context.route('**/.netlify/functions/poker-progression**', async (route) => {
     const url = new URL(route.request().url());
@@ -441,6 +445,8 @@ test('UI fake WS: 2 isolated browser users join one table and converge after one
 });
 
 test('UI fake WS: 3 isolated browser users join one table and converge', async ({ browser }) => {
+  // Three independent contexts and sequential joins share one test deadline.
+  test.setTimeout(60_000);
   const room = new PokerE2eRoom();
   const players = [
     await createRealPlayer(browser, room, 'Player One', 1),
@@ -456,7 +462,7 @@ test('UI fake WS: 3 isolated browser users join one table and converge', async (
     expect(new Set(identities.map((state) => state.sessionUser)).size).toBe(3);
 
     for (const player of players) {
-      await joinPokerTable(player);
+      await test.step(`Join as ${player.name}`, () => joinPokerTable(player));
     }
 
     await expectPokerStatesToConverge(players, 3);

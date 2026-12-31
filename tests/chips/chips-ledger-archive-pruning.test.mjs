@@ -676,7 +676,7 @@ try {
 
 // Exercise the Production orchestrator and its real prune retry loop together.
 // Only the database, private Storage and the backoff clock are simulated.
-async function productionBotRetry(outcomes, { fault, errorPattern } = {}) {
+async function productionBotRetry(outcomes, { dryOutcomes = [], expectedWaits, fault, errorPattern } = {}) {
   const fixture = botOnlyFixture();
   const policyId = PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID;
   const row = { ...fixture.row, project_ref: PRODUCTION_PROJECT_REF, source_policy_id: policyId,
@@ -697,12 +697,13 @@ async function productionBotRetry(outcomes, { fault, errorPattern } = {}) {
   const sql = {
     unsafe: async (query) => {
       if (query.includes("pg_try_advisory_lock")) return [{ acquired: true, backend_pid: "1" }];
-      if (query.includes("pg_backend_pid")) return [{ backend_pid: inspections > 1 && fault === "lock" ? "2" : "1" }];
+      if (query.includes("pg_backend_pid")) return [{ backend_pid: (inspections > 1 && fault === "lock")
+        || (waits.length && fault === "dry-lock") ? "2" : "1" }];
       if (query.includes("pg_advisory_unlock")) return [{ released: true }];
       if (query.includes("pg_control_system")) return [{ system_identifier: PRODUCTION_SYSTEM_IDENTIFIER }];
       if (query.includes("from public.chips_ledger_archive_batches")) return [row];
       if (query.includes("chips_assert_production_retention_control")) {
-        if (inspections > 1 && fault === "disabled") throw new Error("control disabled");
+        if ((inspections > 1 && fault === "disabled") || (waits.length && fault === "dry-disabled")) throw new Error("control disabled");
         return [{ result: { max_transactions: 5000 } }];
       }
       throw new Error("unexpected SQL");
@@ -713,16 +714,22 @@ async function productionBotRetry(outcomes, { fault, errorPattern } = {}) {
     sql, read: async () => state, sqlRead: async () => state,
     pruneStore: {
       ...store,
-      getIdentity: async () => PRODUCTION_SYSTEM_IDENTIFIER,
+      getIdentity: async () => waits.length && fault === "dry-identity" ? "changed" : PRODUCTION_SYSTEM_IDENTIFIER,
       getManifest: async () => ({ ...row }),
       cleanupBotOnly: async (objectPath, evidence, execute, ...rest) => {
         assert.equal(objectPath, row.object_path);
+        assert.deepEqual(rest, [null, execute, "prod"]);
         if (execute) return store.cleanupBotOnly(objectPath, evidence, execute, ...rest);
         dryRuns += 1;
+        const code = dryOutcomes[dryRuns - 1];
+        if (code) throw Object.assign(new Error("simulated dry-run failure"), { code });
         return { state: dryRuns > 1 && fault === "terminal" ? "already_cleaned" : "ready" };
       },
     },
-    verifyBucket: async (_, options) => { if (options?.fresh) freshChecks += 1; },
+    verifyBucket: async (_, options) => {
+      if (options?.fresh) freshChecks += 1;
+      if (waits.length && fault === "dry-bucket") throw new Error("bucket changed");
+    },
     downloadArchive: async () => {
       reads += 1;
       return { bytes: reads > 1 && fault === "archive" ? Buffer.from("changed") : fixture.archive.compressedBytes };
@@ -748,25 +755,49 @@ async function productionBotRetry(outcomes, { fault, errorPattern } = {}) {
   const run = runProductionAutomation({ policy: "bot-only-7d", mode: "automatic", env, deps });
   if (errorPattern) {
     await assert.rejects(run, (error) => {
-      assert.equal(error.executeAttempts, fault ? 1 : outcomes.length);
+      assert.equal(error.executeAttempts, fault ? 1 : dryOutcomes.length || outcomes.length);
       assert.match(error.message, errorPattern);
       return true;
     });
     assert.equal(store.persistedMutations, 0);
-    assert.equal(store.cleanupCalls, fault ? 1 : outcomes.length);
+    if (dryOutcomes.length) {
+      assert.equal(dryRuns, fault ? 1 : dryOutcomes.length);
+      assert.equal(reads, 1);
+      assert.equal(inspections, 0);
+      assert.equal(store.cleanupCalls, 0);
+    } else {
+      assert.equal(store.cleanupCalls, fault ? 1 : outcomes.length);
+    }
   } else {
     assert.equal((await run).state, "cleaned");
     assert.equal(store.persistedMutations, 1);
     assert.equal(store.cleanupCalls, outcomes.length + 1);
     assert.equal(reads, 1 + outcomes.length);
     assert.equal(inspections, 1 + outcomes.length);
-    assert.equal(dryRuns, 1 + outcomes.length);
-    assert.equal(freshChecks, 2 + 2 * outcomes.length);
+    const dryRetries = dryOutcomes.filter(Boolean).length;
+    assert.equal(dryRuns, 1 + outcomes.length + dryRetries);
+    assert.equal(freshChecks, 2 + 2 * outcomes.length + dryRetries);
   }
   assert.equal(store.proofCalls, 0);
-  assert.deepEqual(waits, outcomes.filter(code => ["40001", "55P03"].includes(code)).slice(0, 2));
+  const retryWaits = codes => codes.filter(code => ["40001", "55P03"].includes(code)).slice(0, 2);
+  assert.deepEqual(waits, expectedWaits ?? [...retryWaits(dryOutcomes), ...retryWaits(outcomes)]);
 }
 await productionBotRetry([]);
+await productionBotRetry([], { dryOutcomes: ["40001"] });
+await productionBotRetry(["40001"], { dryOutcomes: ["55P03", "40001"] });
+// The dry run repeated during execute revalidation can also hit contention.
+await productionBotRetry(["55P03"], { dryOutcomes: [null, "40001"], expectedWaits: ["55P03", "40001"] });
+await productionBotRetry([], { dryOutcomes: ["40001", "40001", "40001"], errorPattern: /simulated dry-run failure/ });
+await productionBotRetry([], { dryOutcomes: ["08006"], errorPattern: /simulated dry-run failure/ });
+for (const [fault, errorPattern] of Object.entries({
+  batch: /retry manifest changed/,
+  "dry-bucket": /bucket changed/,
+  "dry-identity": /database is not canonical Production/,
+  "dry-lock": /advisory lock session changed/,
+  "dry-disabled": /control disabled/,
+})) {
+  await productionBotRetry([], { dryOutcomes: ["40001"], fault, errorPattern });
+}
 await productionBotRetry(["40001", "55P03"]);
 await productionBotRetry(["40001", "40001", "40001"], { errorPattern: /simulated cleanup failure.*40001/ });
 await productionBotRetry(["08006"], { errorPattern: /simulated cleanup failure.*08006/ });
