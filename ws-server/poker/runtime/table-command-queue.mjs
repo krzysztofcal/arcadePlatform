@@ -62,6 +62,10 @@ export function createTableCommandQueue({ onError = noop } = {}) {
     return queuedPromise;
   }
 
+  function pendingCommand(tableId, dedupeKey) {
+    return queueStateByTableId.get(tableId.trim())?.pendingByKey.get(dedupeKey.trim());
+  }
+
   function pendingTotal() {
     let total = 0;
     for (const state of queueStateByTableId.values()) total += state.pendingCount;
@@ -70,6 +74,7 @@ export function createTableCommandQueue({ onError = noop } = {}) {
 
   return {
     enqueue,
+    pendingCommand,
     pendingTotal
   };
 }
