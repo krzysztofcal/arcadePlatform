@@ -37,6 +37,7 @@ run("node", ["--test", "tests/netlify-runtime-adapter.behavior.test.mjs"], "netl
 run("node", ["tests/xp-client.test.mjs"], "xp-client");
 run("node", ["tests/xp-client-contract.test.mjs"], "xp-client-contract");
 run("node", ["tests/xp-policy.test.mjs"], "xp-policy");
+run("node", ["--test", "tests/auth-identity.test.mjs"], "auth-identity");
 run("node", ["tests/xp-award-input.behavior.test.mjs"], "xp-award-input-behavior");
 run("node", ["tests/xp-server-migration-notice.test.mjs"], "xp-server-migration-notice");
 run("node", ["tests/xp-core-authoritative-reset.test.mjs"], "xp-core-authoritative-reset");

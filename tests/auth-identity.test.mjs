@@ -1,245 +1,137 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createSupabaseJwt, mockStoreEvalReturn, parseJsonBody } from "./helpers/xp-test-helpers.mjs";
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { createSupabaseJwt, parseJsonBody } from "./helpers/xp-test-helpers.mjs";
+import { verifySignedXpSessionToken } from "../netlify/functions/_shared/xp-server-session.mjs";
 
-const mockData = new Map();
-
-const pipelineFactory = () => {
-  const operations = [];
-  const pipeline = {
-    operations,
-    incrby: vi.fn((key, value) => {
-      operations.push({ op: "incrby", key, value });
-      const current = Number(mockData.get(key) || 0);
-      mockData.set(key, String(current + Number(value)));
-      return pipeline;
-    }),
-    del: vi.fn((key) => {
-      operations.push({ op: "del", key });
-      mockData.delete(key);
-      return pipeline;
-    }),
-    set: vi.fn((key, value) => {
-      operations.push({ op: "set", key, value });
-      mockData.set(key, value);
-      return pipeline;
-    }),
-    exec: vi.fn(() => Promise.resolve(operations)),
-  };
-  return pipeline;
-};
-
-const saveUserProfileMock = vi.fn(async () => {});
-const atomicRateLimitIncrMock = vi.fn((key) => {
-  const current = Number(mockData.get(key) || 0) + 1;
-  mockData.set(key, String(current));
-  return Promise.resolve({ count: current });
+// The handlers select their store and auth configuration at import time.
+const ns = "test:xp:v2";
+const secret = "test_supabase_jwt_secret_12345678901234567890";
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  XP_TEST_MODE: "1",
+  XP_KEY_NS: ns,
+  XP_REDIS_VERSION: "2",
+  XP_REDIS_ENV: "",
+  XP_REQUIRE_SERVER_SESSION: "0",
+  XP_SERVER_SESSION_WARN_MODE: "0",
+  XP_SESSION_SECRET: "test-session-secret-for-identity-only",
+  XP_DAILY_SECRET: "test-secret-for-daily-32chars-long",
+  ACCOUNT_DELETION_ENABLED: "0",
+  SUPABASE_JWT_SECRET: secret,
+  SUPABASE_URL: "https://identity.invalid",
+  SUPABASE_ANON_KEY: "test-anon-key",
+  SUPABASE_SERVICE_ROLE_KEY: "",
 });
 
-const store = {
-  get: vi.fn((key) => Promise.resolve(mockData.get(key) ?? null)),
-  set: vi.fn((key, value) => {
-    mockData.set(key, value);
-    return Promise.resolve("OK");
-  }),
-  setex: vi.fn((key, ttl, value) => {
-    mockData.set(key, value);
-    return Promise.resolve("OK");
-  }),
-  del: vi.fn((key) => {
-    mockData.delete(key);
-    return Promise.resolve(1);
-  }),
-  incrBy: vi.fn((key, value) => {
-    const current = Number(mockData.get(key) || 0);
-    const next = current + Number(value);
-    mockData.set(key, String(next));
-    return Promise.resolve(next);
-  }),
-  eval: vi.fn(() => Promise.resolve([0, 0, 0, 0, Date.now(), 0])),
-  pipeline: vi.fn(() => {
-    const pipeline = pipelineFactory();
-    store._lastPipeline = pipeline;
-    return pipeline;
-  }),
-  _mockData: mockData,
-  _reset: () => {
-    mockData.clear();
-    store.eval.mockClear();
-    store.get.mockClear();
-    store.set.mockClear();
-    store.setex.mockClear();
-    store.del.mockClear();
-    store.incrBy.mockClear();
-    store.pipeline.mockClear();
-    saveUserProfileMock.mockClear();
-    atomicRateLimitIncrMock.mockReset();
-    atomicRateLimitIncrMock.mockImplementation((key) => {
-      const current = Number(mockData.get(key) || 0) + 1;
-      mockData.set(key, String(current));
-      return Promise.resolve({ count: current });
-    });
-    store._lastPipeline = null;
-  },
-};
+const { store, isMemoryStore, getUserProfile } = await import("../netlify/functions/_shared/store-upstash.mjs");
+assert.equal(isMemoryStore, true);
+const { legacyHandler: calculateXp } = await import("../netlify/functions/calculate-xp.mjs");
+const { legacyHandler: startSession } = await import("../netlify/functions/start-session.mjs");
+const leaderboard = `${ns}:leaderboard:v1:all_time`;
 
-vi.mock("../netlify/functions/_shared/store-upstash.mjs", () => ({
-  store,
-  saveUserProfile: saveUserProfileMock,
-  atomicRateLimitIncr: atomicRateLimitIncrMock,
-}));
+beforeEach((t) => {
+  t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected network request"));
+});
 
-async function loadCalculateXp() {
-  const mod = await import("../netlify/functions/calculate-xp.mjs");
-  return { handler: mod.legacyHandler };
+function post(body, token) {
+  return {
+    httpMethod: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: JSON.stringify(body),
+    queryStringParameters: {},
+  };
 }
 
-async function loadStartSession() {
-  const mod = await import("../netlify/functions/start-session.mjs");
-  return { handler: mod.legacyHandler };
+function award(token, anonId) {
+  const now = Date.now();
+  return calculateXp(post({
+    userId: anonId,
+    sessionId: `session-${anonId}`,
+    gameId: "tetris",
+    windowStart: now - 10000,
+    windowEnd: now,
+    inputEvents: 10,
+    visibilitySeconds: 10,
+    scoreDelta: 100,
+  }, token));
 }
 
-describe("JWT verification and identity selection", () => {
-  beforeEach(() => {
-    vi.resetModules();
-    store._reset();
-    process.env.SUPABASE_JWT_SECRET = "test_supabase_jwt_secret_12345678901234567890";
-    process.env.SUPABASE_URL = "https://stage-test.supabase.co";
-    process.env.SUPABASE_ANON_KEY = "test-anon-key";
-    process.env.XP_KEY_NS = "test:xp:v2";
-    process.env.XP_DEBUG = "1";
-    process.env.XP_REQUIRE_SERVER_SESSION = "0";
-    process.env.XP_DAILY_SECRET = "test-secret-for-daily-32chars-long";
-  });
+test("A4: calculate-xp migrates guest XP and awards new XP to the verified JWT subject", async () => {
+  const guestKey = `${ns}:total:anon-body-id`;
+  await store.set(guestKey, "37");
+  const response = await award(createSupabaseJwt({ sub: "user-abc", secret }), "anon-body-id");
+  const body = parseJsonBody(response);
+  assert.equal(response.statusCode, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.conversion.converted, 37);
+  assert.ok(body.awarded > 0);
+  assert.equal(body.totalLifetime, 37 + body.awarded);
+  assert.equal(Number(await store.get(`${ns}:total:user-abc`)), body.totalLifetime);
+  assert.equal(await store.get(guestKey), null);
+  assert.equal(await store.zscore(leaderboard, "user-abc"), body.totalLifetime);
+  assert.equal(await store.zscore(leaderboard, "anon-body-id"), null);
+});
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
+test("A4: migration updates the verified user's leaderboard even without a new award", async () => {
+  // An award in the same request could mask a missing leaderboard update during conversion.
+  await store.set(`${ns}:total:anon-status`, "19");
+  const token = createSupabaseJwt({ sub: "user-status", secret });
+  const response = await calculateXp(post({ operation: "status", anonId: "anon-status" }, token));
+  assert.equal(response.statusCode, 200);
+  assert.equal(parseJsonBody(response).conversion.converted, 19);
+  assert.equal(await store.zscore(leaderboard, "user-status"), 19);
+  assert.equal(await store.zscore(leaderboard, "anon-status"), null);
+});
 
-  it("A4: calculate-xp uses JWT sub for identity", async () => {
-    const { handler } = await loadCalculateXp();
-    await mockStoreEvalReturn([15, 15, 15, 15, Date.now(), 0]);
-    const token = createSupabaseJwt({ sub: "user-abc", secret: process.env.SUPABASE_JWT_SECRET });
-    const now = Date.now();
+test("A4b: calculate-xp uses the remote Supabase identity for ES256 tokens", async () => {
+  // Only the remote verifier can vouch for the identity. The local payload is untrusted.
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const payload = { sub: "unverified-subject", exp: Math.floor(Date.now() / 1000) + 3600 };
+  const token = `${encode({ alg: "ES256", typ: "JWT" })}.${encode(payload)}.signature`;
+  const userId = "user-es256";
+  fetch.mock.mockImplementation(async () => Response.json({ id: userId }));
+  const response = await award(token, "anon-es256");
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, "https://identity.invalid/auth/v1/user");
+  assert.equal(options.headers.authorization, `Bearer ${token}`);
+  assert.equal(response.statusCode, 200);
+  const body = parseJsonBody(response);
+  assert.ok(body.awarded > 0);
+  assert.equal(Number(await store.get(`${ns}:total:${userId}`)), body.awarded);
+  assert.equal(await store.zscore(leaderboard, userId), body.awarded);
+  assert.equal(await store.get(`${ns}:total:${payload.sub}`), null);
+  const profile = await getUserProfile(userId);
+  assert.equal(profile.userId, userId);
+  assert.equal(profile.totalXp, body.awarded);
+});
 
-    const response = await handler({
-      httpMethod: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: JSON.stringify({
-        userId: "anon-body-id",
-        sessionId: "sess-xyz",
-        gameId: "tetris",
-        windowStart: now - 10000,
-        windowEnd: now,
-        inputEvents: 10,
-        visibilitySeconds: 10,
-        scoreDelta: 100,
-      }),
-    });
+test("A5: calculate-xp rejects an invalid JWT instead of awarding guest XP", async (t) => {
+  const writes = t.mock.method(store, "eval");
+  const response = await award("bad.token", "anon-xyz");
+  assert.equal(response.statusCode, 401);
+  assert.equal(parseJsonBody(response).error, "unauthorized");
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal(await store.get(`${ns}:total:anon-xyz`), null);
+});
 
-    const body = parseJsonBody(response);
-    expect(response.statusCode).toBe(200);
-    expect(body.ok).toBe(true);
-    const migrationCall = store.eval.mock.calls.find((call) => call[2]?.length === 2);
-    const awardCall = store.eval.mock.calls.find((call) => call[2]?.length === 10);
-    expect(migrationCall[1][1]).toBe(`${process.env.XP_KEY_NS}:total:user-abc`);
-    expect(migrationCall[1][4]).toBe(`${process.env.XP_KEY_NS}:leaderboard:v1:all_time`);
-    expect(awardCall[1][3]).toBe(`${process.env.XP_KEY_NS}:total:user-abc`);
-    expect(awardCall[1][5]).toBe(`${process.env.XP_KEY_NS}:leaderboard:v1:all_time`);
-    expect(awardCall[2][7]).toBe("user-abc");
-  });
+test("A6: start-session prefers JWT identity and rejects missing identity", async () => {
+  const token = createSupabaseJwt({ sub: "user-start-1", secret });
+  const response = await startSession(post({ anonId: "anon-client" }, token));
+  const body = parseJsonBody(response);
+  assert.equal(response.statusCode, 200);
+  assert.equal(body.ok, true);
+  assert.ok(body.sessionId);
+  assert.ok(body.sessionToken);
+  const signed = verifySignedXpSessionToken(body.sessionToken, process.env.XP_SESSION_SECRET);
+  assert.equal(signed.valid, true);
+  assert.equal(signed.userId, "user-start-1");
+  assert.equal(signed.sessionId, body.sessionId);
+  const session = JSON.parse(await store.get(`${ns}:server-session:${body.sessionId}`));
+  assert.equal(session.userId, "user-start-1");
+  assert.equal(session.identityMode, "user");
 
-  it("A4b: calculate-xp resolves Supabase ES256 tokens through shared remote auth", async () => {
-    const userId = "user-es256";
-    const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const token = `${encode({ alg: "ES256", typ: "JWT" })}.${encode({ sub: userId, exp: Math.floor(Date.now() / 1000) + 3600 })}.signature`;
-    vi.stubGlobal("fetch", vi.fn(async (url) => {
-      expect(url).toBe("https://stage-test.supabase.co/auth/v1/user");
-      return { ok: true, json: async () => ({ id: userId }) };
-    }));
-    const { handler } = await loadCalculateXp();
-    await mockStoreEvalReturn([12, 12, 12, 12, Date.now(), 0]);
-    const now = Date.now();
-
-    const response = await handler({
-      httpMethod: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: JSON.stringify({
-        userId: "anon-es256",
-        sessionId: "sess-es256",
-        gameId: "tetris",
-        windowStart: now - 10000,
-        windowEnd: now,
-        inputEvents: 10,
-        visibilitySeconds: 10,
-        scoreDelta: 100,
-      }),
-    });
-
-    expect(response.statusCode).toBe(200);
-    const awardCall = store.eval.mock.calls.find((call) => call[2]?.length === 10);
-    expect(awardCall[1][3]).toBe(`${process.env.XP_KEY_NS}:total:${userId}`);
-    expect(awardCall[2][7]).toBe(userId);
-    expect(saveUserProfileMock).toHaveBeenCalledWith(expect.objectContaining({ userId, totalXp: 12 }));
-  });
-
-  it("A5: calculate-xp rejects an invalid JWT instead of awarding anon XP", async () => {
-    const { handler } = await loadCalculateXp();
-    await mockStoreEvalReturn([8, 8, 8, 8, Date.now(), 0]);
-    const now = Date.now();
-
-    const response = await handler({
-      httpMethod: "POST",
-      headers: { Authorization: "Bearer bad.token" },
-      body: JSON.stringify({
-        userId: "anon-xyz",
-        sessionId: "sess-xyz",
-        gameId: "tetris",
-        windowStart: now - 10000,
-        windowEnd: now,
-        inputEvents: 5,
-        visibilitySeconds: 5,
-        scoreDelta: 50,
-      }),
-    });
-
-    const body = parseJsonBody(response);
-    expect(response.statusCode).toBe(401);
-    expect(body.error).toBe("unauthorized");
-    expect(store.eval).not.toHaveBeenCalled();
-  });
-
-  it("A6: start-session prefers JWT identity and rejects missing identity", async () => {
-    const { handler } = await loadStartSession();
-    const token = createSupabaseJwt({ sub: "user-start-1", secret: process.env.SUPABASE_JWT_SECRET });
-
-    const response = await handler({
-      httpMethod: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "user-agent": "Vitest/1.0",
-      },
-      body: JSON.stringify({ anonId: "anon-client" }),
-      queryStringParameters: {},
-    });
-
-    const body = parseJsonBody(response);
-    expect(response.statusCode).toBe(200);
-    expect(body.ok).toBe(true);
-    expect(body.sessionId).toBeTruthy();
-    expect(body.sessionToken).toBeTruthy();
-    const stored = store._mockData.get(`${process.env.XP_KEY_NS}:server-session:${body.sessionId}`);
-    const parsed = JSON.parse(stored);
-    expect(parsed.userId).toBe("user-start-1");
-
-    const missingIdentity = await handler({
-      httpMethod: "POST",
-      headers: { "user-agent": "Vitest/1.0" },
-      body: JSON.stringify({}),
-      queryStringParameters: {},
-    });
-
-    const missingBody = parseJsonBody(missingIdentity);
-    expect(missingIdentity.statusCode).toBe(400);
-    expect(missingBody.error).toBe("missing_identity");
-  });
+  const missing = await startSession(post({}));
+  assert.equal(missing.statusCode, 400);
+  assert.equal(parseJsonBody(missing).error, "missing_identity");
 });
