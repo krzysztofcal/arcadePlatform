@@ -235,12 +235,8 @@ async function createRealPlayer(browser: Browser, room: PokerE2eRoom, name: stri
   await context.route('**/poker/poker-ws-client.js', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/javascript', body: pokerWsClientShim() });
   });
-  // Keep the injected session in control even when the real CDN is reachable.
-  await context.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@*/**', async (route) => {
+  await context.route('**/*supabase-js*', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.supabase = window.supabase || {};' });
-  });
-  await context.route('https://fonts.googleapis.com/**', async (route) => {
-    await route.fulfill({ status: 200, contentType: 'text/css', body: '' });
   });
   await context.route('**/.netlify/functions/poker-progression**', async (route) => {
     const url = new URL(route.request().url());
