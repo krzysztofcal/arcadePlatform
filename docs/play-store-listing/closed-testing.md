@@ -36,13 +36,17 @@ The OWNER can provide a single set of cropped Console screenshots and the origin
 | Countries and regions | Verify DZ, IR, KR, LY, QA, SY and YE excluded across all tracks as described in D1. Capture Production and each open/closed list, inheritance and Internal eligibility controls. If any mismatch remains, prepare the targeting correction for OWNER approval and submission through Publishing overview. Confirm the outcome. No appeal without Korean GRAC. |
 | App content → Content ratings | Capture questionnaire summary, date, actual regional ratings and descriptors. Compare with D2, including simulation, paid digital goods, interaction, daily missions and streaks. Save differences for review before changing responses. |
 | Target audience and content | Capture 18+ selection and minor-access setting. Check actual availability to minors with an appropriate test method. No recruitment of minors. |
-| App content → Data safety | Export the current declaration. Compare it to the [24 December submission](data-safety-2026-12-24-auth0.csv) using the command below. The supplied export matched every answer on recheck. Resolve every changed, missing or additional answer against D3. A matching file still needs a check against actual processing. |
+| App content → Data safety | Compare the export with the [24 December baseline](data-safety-2026-12-24-auth0.csv) before the [referral update](data-safety-2026-12-31-referrals.csv) or with the proposed file after submission. Resolve every changed, missing or additional answer against D3. A matching file still needs a check against actual processing. |
 | App access, store listing and account deletion | Verify reviewer access and instructions privately, ads answer, PL/EN text and screenshots, privacy URL, deletion URL, support and contact details. Test navigation to Account → Danger zone without deleting an account. |
 | Monetization and closed testing | Confirm badge prices and availability per eligible market, merchant information, current Alpha release, actual tester list or group and opt-in link. Verify the continuous opt-in counter and the application button. |
 
 From the repository root, the reviewer can run the offline comparison on the original export. It compares machine IDs and distinguishes empty from false. Use the [policy procedure](../google-play-production-policy.md) for any separately approved correction.
 
 ```sh
+# Before submitting the referral update
+python3 scripts/ops/play-data-safety.py --compare-base /path/to/console-export.csv
+
+# After submitting it, with a new export
 python3 scripts/ops/play-data-safety.py --compare /path/to/console-export.csv
 ```
 
